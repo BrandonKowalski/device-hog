@@ -5,6 +5,7 @@ let package = Package(
     name: "DeviceHog",
     platforms: [.macOS(.v14)],
     targets: [
-        .executableTarget(name: "DeviceHog", path: "Sources/DeviceHog")
+        .executableTarget(name: "DeviceHog", path: "Sources/DeviceHog"),
+        .testTarget(name: "DeviceHogTests", dependencies: ["DeviceHog"], path: "Tests/DeviceHogTests")
     ]
 )

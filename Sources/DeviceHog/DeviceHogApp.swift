@@ -17,10 +17,11 @@ struct DeviceHogApp: App {
         }
         .menuBarExtraStyle(.menu)
 
-        Window("DeviceHog Settings", id: "settings") {
-            SettingsView(store: store)
-                .frame(minWidth: 640, minHeight: 320)
+        Window("Device Log", id: "device-log") {
+            DeviceLogView(store: store)
+                .frame(minWidth: 460, minHeight: 320)
         }
+        .defaultSize(width: 560, height: 520)
         .windowResizability(.contentMinSize)
     }
 }
@@ -64,8 +65,8 @@ struct MenuContent: View {
 
         Divider()
 
-        Button("Settings...") {
-            openWindow(id: "settings")
+        Button("Device Log") {
+            openWindow(id: "device-log")
             NSApp.activate()
         }
         .keyboardShortcut(",")
@@ -78,13 +79,29 @@ struct MenuContent: View {
 
     @ViewBuilder
     private func actions(for device: ConnectedDevice) -> some View {
-        let name = store.name(for: device)
-        let ready = device.state == "device"
-
         Button("Copy Serial") { DeviceActions.copySerial(device.serial) }
-        Button("Rename...") { DeviceActions.rename(serial: device.serial, store: store) }
+        Button("Rename...") { DeviceActions.rename(serial: store.key(for: device), store: store) }
+        ConnectionActions(device: device, name: store.name(for: device))
+    }
 
-        if ready {
+    private func icon(for device: ConnectedDevice) -> String {
+        if device.state != "device" { return "exclamationmark.triangle" }
+        return device.isWireless ? "wifi" : "cable.connector"
+    }
+
+    private func subtitle(for device: ConnectedDevice) -> String {
+        var parts = [device.serial]
+        if device.state != "device" { parts.append(device.state) }
+        return parts.joined(separator: "  ")
+    }
+}
+
+struct ConnectionActions: View {
+    let device: ConnectedDevice
+    let name: String
+
+    var body: some View {
+        if device.isReady {
             Divider()
             Button("Take Screenshot") { DeviceActions.screenshot(serial: device.serial, name: name) }
             Button("Open Shell") { DeviceActions.openShell(serial: device.serial) }
@@ -98,16 +115,5 @@ struct MenuContent: View {
         if device.isWireless {
             Button("Disconnect") { DeviceActions.disconnect(serial: device.serial) }
         }
-    }
-
-    private func icon(for device: ConnectedDevice) -> String {
-        if device.state != "device" { return "exclamationmark.triangle" }
-        return device.isWireless ? "wifi" : "cable.connector"
-    }
-
-    private func subtitle(for device: ConnectedDevice) -> String {
-        var parts = [device.serial]
-        if device.state != "device" { parts.append(device.state) }
-        return parts.joined(separator: "  ")
     }
 }

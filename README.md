@@ -11,7 +11,7 @@ Device Hog is a macOS menu bar app that shows the adb devices connected to your 
 - Live list of connected devices in the menu bar, updated as devices connect and disconnect
 - Give devices a friendly alias that is remembered across launches
 - Per-device actions: copy serial, rename, take a screenshot, open a shell, mirror the screen with scrcpy, reboot, and disconnect wireless devices
-- Settings window listing every device you have connected, with connection status and when it was last seen
+- Device Log window listing every device you have connected, with connection status and when it was last seen
 
 ## Requirements
 

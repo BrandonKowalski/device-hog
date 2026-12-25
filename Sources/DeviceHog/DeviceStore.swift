@@ -11,10 +11,21 @@ final class DeviceStore {
     var known: [String: KnownDevice] = [:]
     var status: String?
 
+    private var resolvedKeys: [String: String] = [:]
+    @ObservationIgnored private var pendingLookups: Set<String> = []
     @ObservationIgnored private var tracker: AdbTracker?
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let lookupSerial: @Sendable (String) async -> String?
 
-    init() {
+    init(
+        defaults: UserDefaults = .standard,
+        tracksDevices: Bool = true,
+        lookupSerial: @escaping @Sendable (String) async -> String? = HardwareSerial.read
+    ) {
+        self.defaults = defaults
+        self.lookupSerial = lookupSerial
         load()
+        guard tracksDevices else { return }
         let tracker = AdbTracker(
             onUpdate: { [weak self] devices in
                 MainActor.assumeIsolated { self?.update(devices) }
@@ -30,64 +41,150 @@ final class DeviceStore {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tracker?.stop() }
+            MainActor.assumeIsolated {
+                self?.tracker?.stop()
+                self?.update([])
+            }
         }
     }
 
-    var knownSorted: [KnownDevice] {
-        known.values.sorted { $0.lastSeen > $1.lastSeen }
+    var connectedKnown: [KnownDevice] {
+        let keys = onlineKeys
+        return known.values
+            .filter { keys.contains($0.serial) }
+            .sorted {
+                let order = $0.displayName.localizedStandardCompare($1.displayName)
+                return order == .orderedSame ? $0.serial < $1.serial : order == .orderedAscending
+            }
+    }
+
+    var previouslySeen: [KnownDevice] {
+        let keys = onlineKeys
+        return known.values
+            .filter { !keys.contains($0.serial) }
+            .sorted { $0.lastSeen > $1.lastSeen }
+    }
+
+    func key(for device: ConnectedDevice) -> String {
+        resolvedKeys[device.connectionID] ?? device.serial
+    }
+
+    func connections(for key: String) -> [ConnectedDevice] {
+        let matches = connected.filter { $0.isOnline && self.key(for: $0) == key }
+        let ready = matches.filter(\.isReady)
+        let waiting = matches.filter { !$0.isReady }
+        return [ready, waiting].flatMap { group in
+            group.filter { !$0.isWireless } + group.filter(\.isWireless)
+        }
     }
 
     func name(for device: ConnectedDevice) -> String {
-        if let alias = known[device.serial]?.alias, !alias.isEmpty { return alias }
-        return device.displayModel ?? known[device.serial]?.model ?? device.serial
+        let entry = known[key(for: device)]
+        if let alias = entry?.alias, !alias.isEmpty { return alias }
+        return device.displayModel ?? entry?.model ?? device.serial
     }
 
-    func isConnected(_ serial: String) -> Bool {
-        connected.contains { $0.serial == serial }
-    }
-
-    func setAlias(_ alias: String, for serial: String) {
-        guard var entry = known[serial] else { return }
-        entry.alias = alias
-        known[serial] = entry
+    func setAlias(_ alias: String, for key: String) {
+        if known[key] == nil, let device = connected.first(where: { self.key(for: $0) == key }) {
+            record(device, at: Date())
+        }
+        guard known[key] != nil else { return }
+        known[key]?.alias = alias
         save()
     }
 
-    func forget(_ serial: String) {
-        known.removeValue(forKey: serial)
+    func forget(_ key: String) {
+        known.removeValue(forKey: key)
         save()
     }
 
-    private func update(_ devices: [ConnectedDevice]) {
-        connected = devices
+    func update(_ devices: [ConnectedDevice]) {
         let now = Date()
-        for device in devices {
-            if var entry = known[device.serial] {
-                entry.lastSeen = now
-                if let model = device.displayModel { entry.model = model }
-                known[device.serial] = entry
+        let previousKeys = onlineKeys
+        let connectionIDs = Set(devices.map(\.connectionID))
+        connected = devices
+        resolvedKeys = resolvedKeys.filter { connectionIDs.contains($0.key) }
+        for device in devices where device.isOnline {
+            if device.isWireless, device.isReady, resolvedKeys[device.connectionID] == nil {
+                lookUp(device)
             } else {
-                known[device.serial] = KnownDevice(
-                    serial: device.serial,
-                    model: device.displayModel,
-                    alias: "",
-                    firstSeen: now,
-                    lastSeen: now
-                )
+                record(device, at: now)
             }
         }
-        if !devices.isEmpty { save() }
+        let departed = previousKeys.subtracting(onlineKeys)
+        for key in departed {
+            known[key]?.lastSeen = now
+        }
+        if !devices.isEmpty || !departed.isEmpty { save() }
+    }
+
+    func resolve(_ device: ConnectedDevice, hardwareSerial: String?) {
+        guard connected.contains(where: { $0.connectionID == device.connectionID }) else { return }
+        let address = device.serial
+        var key = hardwareSerial ?? address
+        if let existing = known[key], !Self.modelsMatch(existing.model, device.displayModel) {
+            key = address
+        }
+        if key != address, let old = known[address], Self.modelsMatch(old.model, device.displayModel) {
+            let existing = known[key]
+            let alias = existing?.alias ?? ""
+            known[key] = KnownDevice(
+                serial: key,
+                model: existing?.model ?? old.model,
+                alias: alias.isEmpty ? old.alias : alias,
+                firstSeen: min(existing?.firstSeen ?? old.firstSeen, old.firstSeen),
+                lastSeen: max(existing?.lastSeen ?? old.lastSeen, old.lastSeen)
+            )
+            known.removeValue(forKey: address)
+        }
+        resolvedKeys[device.connectionID] = key
+        record(device, at: Date())
+        save()
+    }
+
+    private var onlineKeys: Set<String> {
+        Set(connected.filter(\.isOnline).map { key(for: $0) })
+    }
+
+    private static func modelsMatch(_ first: String?, _ second: String?) -> Bool {
+        guard let first, let second else { return true }
+        return first == second
+    }
+
+    private func lookUp(_ device: ConnectedDevice) {
+        guard pendingLookups.insert(device.connectionID).inserted else { return }
+        Task {
+            let serial = await lookupSerial(device.serial)
+            pendingLookups.remove(device.connectionID)
+            resolve(device, hardwareSerial: serial)
+        }
+    }
+
+    private func record(_ device: ConnectedDevice, at now: Date) {
+        let key = key(for: device)
+        if var entry = known[key] {
+            entry.lastSeen = now
+            if let model = device.displayModel { entry.model = model }
+            known[key] = entry
+        } else {
+            known[key] = KnownDevice(
+                serial: key,
+                model: device.displayModel,
+                alias: "",
+                firstSeen: now,
+                lastSeen: now
+            )
+        }
     }
 
     private func load() {
-        guard let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
+        guard let data = defaults.data(forKey: Self.defaultsKey),
               let list = try? JSONDecoder().decode([KnownDevice].self, from: data) else { return }
         known = Dictionary(uniqueKeysWithValues: list.map { ($0.serial, $0) })
     }
 
     private func save() {
         guard let data = try? JSONEncoder().encode(Array(known.values)) else { return }
-        UserDefaults.standard.set(data, forKey: Self.defaultsKey)
+        defaults.set(data, forKey: Self.defaultsKey)
     }
 }
