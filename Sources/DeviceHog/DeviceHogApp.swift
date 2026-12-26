@@ -92,7 +92,7 @@ struct MenuContent: View {
     private func subtitle(for device: ConnectedDevice) -> String {
         var parts = [device.serial]
         if device.state != "device" { parts.append(device.state) }
-        if let battery = store.battery(for: device) { parts.append("\(battery.level)%") }
+        if let battery = store.battery(for: device) { parts.append(battery.summary) }
         return parts.joined(separator: "  ")
     }
 }

@@ -26,6 +26,11 @@ final class BatteryTests: XCTestCase {
         XCTAssertNil(Battery.parse(""))
     }
 
+    func testSummary() {
+        XCTAssertEqual(Battery(level: 80, isCharging: true).summary, "80% \u{26A1}\u{FE0E}")
+        XCTAssertEqual(Battery(level: 80, isCharging: false).summary, "80%")
+    }
+
     func testLowOnlyWhenNotCharging() {
         XCTAssertTrue(Battery(level: 20, isCharging: false).isLow)
         XCTAssertFalse(Battery(level: 20, isCharging: true).isLow)

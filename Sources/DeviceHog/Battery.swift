@@ -6,6 +6,8 @@ struct Battery: Equatable, Sendable {
 
     var isLow: Bool { level <= 20 && !isCharging }
 
+    var summary: String { isCharging ? "\(level)% \u{26A1}\u{FE0E}" : "\(level)%" }
+
     var symbol: String {
         if isCharging { return "battery.100percent.bolt" }
         switch level {
