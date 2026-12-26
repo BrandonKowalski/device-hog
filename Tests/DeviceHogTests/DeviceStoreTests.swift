@@ -11,11 +11,12 @@ final class DeviceStoreTests: XCTestCase {
         UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
     }
 
-    private func makeStore(_ entries: [KnownDevice] = [], serial: String? = nil) -> DeviceStore {
+    private func makeStore(_ entries: [KnownDevice] = [], serial: String? = nil, battery: Battery? = nil) -> DeviceStore {
         let store = DeviceStore(
             defaults: UserDefaults(suiteName: suite)!,
             tracksDevices: false,
-            lookupSerial: { _ in serial }
+            lookupSerial: { _ in serial },
+            lookupBattery: { _ in battery }
         )
         for entry in entries { store.known[entry.serial] = entry }
         return store
@@ -94,6 +95,17 @@ final class DeviceStoreTests: XCTestCase {
         store.update([device("BW03", state: "offline")])
         XCTAssertTrue(store.connectedKnown.isEmpty)
         XCTAssertEqual(store.known["BW03"]?.lastSeen, old)
+    }
+
+    func testBatteryIsReadOnConnectAndDroppedOnDisconnect() async throws {
+        let store = makeStore(battery: Battery(level: 56, isCharging: false))
+        store.update([device("BW03")])
+        for _ in 0..<100 where store.battery(for: "BW03") == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.battery(for: "BW03")?.level, 56)
+        store.update([device("BW03", state: "offline")])
+        XCTAssertNil(store.battery(for: device("BW03")))
     }
 
     func testSerialParsing() {

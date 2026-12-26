@@ -12,18 +12,24 @@ final class DeviceStore {
     var status: String?
 
     private var resolvedKeys: [String: String] = [:]
+    private var batteries: [String: Battery] = [:]
     @ObservationIgnored private var pendingLookups: Set<String> = []
+    @ObservationIgnored private var pendingBatteries: Set<String> = []
+    @ObservationIgnored private var batteryTimer: Timer?
     @ObservationIgnored private var tracker: AdbTracker?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let lookupSerial: @Sendable (String) async -> String?
+    @ObservationIgnored private let lookupBattery: @Sendable (String) async -> Battery?
 
     init(
         defaults: UserDefaults = .standard,
         tracksDevices: Bool = true,
-        lookupSerial: @escaping @Sendable (String) async -> String? = HardwareSerial.read
+        lookupSerial: @escaping @Sendable (String) async -> String? = HardwareSerial.read,
+        lookupBattery: @escaping @Sendable (String) async -> Battery? = Battery.read
     ) {
         self.defaults = defaults
         self.lookupSerial = lookupSerial
+        self.lookupBattery = lookupBattery
         load()
         guard tracksDevices else { return }
         let tracker = AdbTracker(
@@ -36,6 +42,12 @@ final class DeviceStore {
         )
         self.tracker = tracker
         tracker.start()
+        let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshBatteries() }
+        }
+        timer.tolerance = 10
+        RunLoop.main.add(timer, forMode: .common)
+        batteryTimer = timer
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification,
             object: nil,
@@ -78,6 +90,20 @@ final class DeviceStore {
         }
     }
 
+    func battery(for device: ConnectedDevice) -> Battery? {
+        batteries[device.connectionID]
+    }
+
+    func battery(for key: String) -> Battery? {
+        connections(for: key).compactMap { battery(for: $0) }.first
+    }
+
+    func refreshBatteries() {
+        for device in connected where device.isReady {
+            readBattery(device)
+        }
+    }
+
     func name(for device: ConnectedDevice) -> String {
         let entry = known[key(for: device)]
         if let alias = entry?.alias, !alias.isEmpty { return alias }
@@ -110,6 +136,11 @@ final class DeviceStore {
             } else {
                 record(device, at: now)
             }
+        }
+        let readyIDs = Set(devices.filter(\.isReady).map(\.connectionID))
+        batteries = batteries.filter { readyIDs.contains($0.key) }
+        for device in devices where device.isReady && batteries[device.connectionID] == nil {
+            readBattery(device)
         }
         let departed = previousKeys.subtracting(onlineKeys)
         for key in departed {
@@ -157,6 +188,17 @@ final class DeviceStore {
             let serial = await lookupSerial(device.serial)
             pendingLookups.remove(device.connectionID)
             resolve(device, hardwareSerial: serial)
+        }
+    }
+
+    private func readBattery(_ device: ConnectedDevice) {
+        let id = device.connectionID
+        guard pendingBatteries.insert(id).inserted else { return }
+        Task {
+            let battery = await lookupBattery(device.serial)
+            pendingBatteries.remove(id)
+            guard connected.contains(where: { $0.connectionID == id && $0.isReady }) else { return }
+            if batteries[id] != battery { batteries[id] = battery }
         }
     }
 

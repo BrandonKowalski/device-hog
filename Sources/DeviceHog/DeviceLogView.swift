@@ -77,6 +77,8 @@ private struct DeviceRow: View {
                 details
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                     .textSelection(.enabled)
                     .help(hasSerial ? "Serial number \(device.serial)" : "The serial number could not be read")
             }
@@ -102,6 +104,10 @@ private struct DeviceRow: View {
                         .foregroundStyle(.secondary)
                         .help(device.lastSeen.formatted(date: .long, time: .shortened))
                 }
+            }
+
+            if let battery = store.battery(for: device.serial) {
+                BatteryLabel(battery: battery)
             }
 
             Menu {
@@ -167,6 +173,27 @@ private struct ConnectionIcon: View {
             .background(tint.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
             .accessibilityLabel(label)
             .help(label)
+    }
+}
+
+private struct BatteryLabel: View {
+    let battery: Battery
+
+    private var label: String {
+        "Battery \(battery.level)%" + (battery.isCharging ? ", charging" : "")
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text("\(battery.level)%").monospacedDigit()
+            Image(systemName: battery.symbol)
+        }
+        .font(.callout)
+        .foregroundStyle(battery.isLow ? Color.red : Color.secondary)
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .help(label)
     }
 }
 
